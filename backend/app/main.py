@@ -2,7 +2,10 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+
+from fastapi.middleware.cors import (
+    CORSMiddleware,
+)
 
 from backend.app.routers.auth import (
     router as auth_router,
@@ -20,6 +23,10 @@ from backend.app.routers.orders import (
     router as orders_router,
 )
 
+from backend.app.routers.chat import (
+    router as chat_router,
+)
+
 from backend.app.mcp_server.server import (
     twiggy_mcp_server,
     authenticated_mcp_application,
@@ -27,19 +34,23 @@ from backend.app.mcp_server.server import (
 
 
 @asynccontextmanager
-async def application_lifespan(application: FastAPI):
-    """Start and stop the MCP session manager."""
+async def application_lifespan(
+    application: FastAPI,
+):
 
-    async with twiggy_mcp_server.session_manager.run():
+    async with (
+        twiggy_mcp_server.session_manager.run()
+    ):
+
         yield
 
 
 app = FastAPI(
     title="Twiggy Genie API",
-    version="0.5.0",
+    version="0.6.0",
     description=(
         "AI-powered food ordering platform "
-        "with remote MCP tools"
+        "using Gemini, MCP and PostgreSQL."
     ),
     lifespan=application_lifespan,
 )
@@ -58,28 +69,36 @@ app.add_middleware(
 
 
 app.include_router(auth_router)
+
 app.include_router(catalog_router)
+
 app.include_router(cart_router)
+
 app.include_router(orders_router)
+
+app.include_router(chat_router)
 
 
 @app.get("/")
-def root():
+def application_home():
+
     return {
         "application": "Twiggy Genie",
         "status": "running",
         "mcp_endpoint": "/mcp",
+        "chat_endpoint": "/api/chat",
+        "streaming_endpoint": "/api/chat/stream",
     }
 
 
 @app.get("/api/health")
 def health_check():
+
     return {
-        "status": "healthy"
+        "status": "healthy",
     }
 
 
-# Mount MCP after registering the regular API routes.
 app.mount(
     "/",
     authenticated_mcp_application,

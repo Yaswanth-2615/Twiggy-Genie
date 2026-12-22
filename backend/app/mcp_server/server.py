@@ -318,6 +318,67 @@ async def cancel_order(
     return cancelled_order_result
 
 
+
+# ==========================================================
+# TOOL 9: UPDATE CART ITEM
+# ==========================================================
+
+@twiggy_mcp_server.tool()
+async def update_cart_item(
+    dish_id: str,
+    quantity: Annotated[
+        int,
+        Field(ge=1, le=50),
+    ],
+) -> dict:
+    """
+    Change the quantity of an existing cart item.
+    """
+
+    return await call_commerce_api(
+        http_method="PUT",
+        endpoint_path=f"/api/cart/items/{dish_id}",
+        request_body={
+            "quantity": quantity,
+        },
+    )
+
+
+# ==========================================================
+# TOOL 10: REMOVE CART ITEM
+# ==========================================================
+
+@twiggy_mcp_server.tool()
+async def remove_from_cart(
+    dish_id: str,
+) -> dict:
+    """
+    Remove a selected dish from the shopping cart.
+    """
+
+    return await call_commerce_api(
+        http_method="DELETE",
+        endpoint_path=f"/api/cart/items/{dish_id}",
+    )
+
+
+# ==========================================================
+# TOOL 11: CLEAR SHOPPING CART
+# ==========================================================
+
+@twiggy_mcp_server.tool()
+async def clear_cart() -> dict:
+    """
+    Remove all items from the authenticated user's cart.
+    """
+
+    return await call_commerce_api(
+        http_method="DELETE",
+        endpoint_path="/api/cart",
+    )
+
+
+
 # ==========================================================
 # STREAMABLE HTTP TRANSPORT
 # ==========================================================
