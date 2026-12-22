@@ -1,4 +1,3 @@
-
 from decimal import Decimal
 
 from fastapi import (
@@ -93,7 +92,7 @@ def preview_order(
             order_confirmation.expires_at.isoformat()
         ),
         "cart": cart_details,
-        "delivery_address": user_profile.address,
+        "delivery_address": user_profile.address or user_profile.city,
         "requires_user_confirmation": True,
         "requires_high_value_confirmation": (
             requires_high_value_confirmation(

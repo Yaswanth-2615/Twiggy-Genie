@@ -34,6 +34,18 @@ class PendingOrderConfirmation:
 
 
 @dataclass
+class ConversationPreferences:
+
+    requested_budget: Decimal | None = None
+
+    temporary_dietary_preference: str | None = None
+
+    additional_allergen_restrictions: set[str] = field(
+        default_factory=set
+    )
+
+
+@dataclass
 class UserConversation:
 
     conversation_id: str
@@ -54,6 +66,10 @@ class UserConversation:
 
     conversation_lock: asyncio.Lock = field(
         default_factory=asyncio.Lock
+    )
+
+    preferences: ConversationPreferences = field(
+        default_factory=ConversationPreferences
     )
 
 

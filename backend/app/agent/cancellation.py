@@ -44,13 +44,21 @@ CANCELLATION_REJECTION_MESSAGES = {
 }
 
 
+CANCELLATION_SPECIFIC_APPROVAL_MESSAGES = {
+    "yes cancel",
+    "confirm cancellation",
+    "yes cancel my order",
+    "yes cancel the order",
+    "haan cancel karo",
+}
+
+
 @dataclass
 class PendingCancellationConfirmation:
 
     order_id: str
 
     expires_at: datetime
-
 
 
 def normalize_customer_message(
@@ -61,22 +69,15 @@ def normalize_customer_message(
         customer_message.strip().casefold()
     )
 
-    # Replace punctuation anywhere in the message
-    # with spaces while preserving apostrophes.
-
     normalized_message = re.sub(
         r"[.!?,;:]+",
         " ",
         normalized_message,
     )
 
-    # Remove unnecessary whitespace.
-
-    normalized_message = " ".join(
+    return " ".join(
         normalized_message.split()
     )
-
-    return normalized_message
 
 
 def is_cancellation_request(
@@ -109,156 +110,136 @@ def is_cancellation_rejection(
     )
 
 
-async def handle_order_cancellation(
+def is_cancellation_specific_approval(
+    customer_message: str,
+) -> bool:
+
+    return (
+        normalize_customer_message(customer_message)
+        in CANCELLATION_SPECIFIC_APPROVAL_MESSAGES
+    )
+
+
+def has_cancellation_confirmation_expired(
+    pending_cancellation: PendingCancellationConfirmation,
+) -> bool:
+
+    return (
+        datetime.now(timezone.utc)
+        >= pending_cancellation.expires_at
+    )
+
+
+async def execute_confirmed_cancellation(
+    pending_cancellation,
+    mcp_client_session,
+    tool_execution_traces,
+    execute_traced_tool,
+    event_callback=None,
+) -> str:
+
+    if has_cancellation_confirmation_expired(
+        pending_cancellation
+    ):
+
+        return (
+            "Your cancellation confirmation has expired. "
+            "Please request cancellation again."
+        )
+
+    order_tracking_result = await execute_traced_tool(
+        mcp_client_session,
+        "track_order",
+        {
+            "order_id": pending_cancellation.order_id,
+        },
+        tool_execution_traces,
+        event_callback,
+    )
+
+    if not order_tracking_result["success"]:
+
+        return (
+            "I could not verify your order. "
+            "Cancellation was not attempted."
+        )
+
+    customer_order = order_tracking_result["data"]
+
+    if not customer_order["can_cancel"]:
+
+        return (
+            "Your order can no longer be cancelled. "
+            f"Current status: {customer_order['status']}."
+        )
+
+    # Recheck expiration after the tracking request.
+
+    if has_cancellation_confirmation_expired(
+        pending_cancellation
+    ):
+
+        return (
+            "Your cancellation confirmation has expired. "
+            "Please request cancellation again."
+        )
+
+    cancellation_result = await execute_traced_tool(
+        mcp_client_session,
+        "cancel_order",
+        {
+            "order_id": pending_cancellation.order_id,
+        },
+        tool_execution_traces,
+        event_callback,
+    )
+
+    if not cancellation_result["success"]:
+
+        return (
+            "Cancellation could not be confirmed. "
+            "Please check your order status."
+        )
+
+    cancelled_order = cancellation_result["data"]
+
+    if cancelled_order["status"] != "CANCELLED":
+
+        return (
+            "Cancellation could not be verified. "
+            "Please check your order status."
+        )
+
+    return (
+        "Your order has been cancelled successfully!\n\n"
+        f"Order ID: {cancelled_order['order_id']}\n"
+        f"Status: {cancelled_order['status']}\n"
+        f"Order total: ₹{cancelled_order['total']:.2f}"
+    )
+
+
+async def create_cancellation_preview(
     customer_message,
     user_conversation,
     mcp_client_session,
     tool_execution_traces,
     execute_traced_tool,
     event_callback=None,
-) -> str | None:
+) -> str:
 
-    pending_cancellation = (
-        user_conversation
-        .pending_cancellation_confirmation
-    )
-
-    # Handle an existing cancellation confirmation.
-
-    if pending_cancellation is not None:
-
-        if is_cancellation_rejection(
-            customer_message
-        ):
-
-            user_conversation.pending_cancellation_confirmation = None
-
-            return (
-                "Your order has not been cancelled."
-            )
-
-        if is_cancellation_approval(
-            customer_message
-        ):
-
-            # Consume approval before executing
-            # any cancellation operation.
-
-            user_conversation.pending_cancellation_confirmation = None
-
-            if (
-                datetime.now(timezone.utc)
-                >= pending_cancellation.expires_at
-            ):
-
-                return (
-                    "Your cancellation confirmation "
-                    "has expired. Please request "
-                    "cancellation again."
-                )
-
-            order_tracking_result = (
-                await execute_traced_tool(
-                    mcp_client_session,
-                    "track_order",
-                    {
-                        "order_id": (
-                            pending_cancellation.order_id
-                        ),
-                    },
-                    tool_execution_traces,
-                    event_callback,
-                )
-            )
-
-            if not order_tracking_result["success"]:
-
-                return (
-                    "I could not verify your order. "
-                    "Cancellation was not attempted."
-                )
-
-            customer_order = (
-                order_tracking_result["data"]
-            )
-
-            if not customer_order["can_cancel"]:
-
-                return (
-                    "Your order can no longer be "
-                    "cancelled. Current status: "
-                    f"{customer_order['status']}."
-                )
-
-            cancellation_result = (
-                await execute_traced_tool(
-                    mcp_client_session,
-                    "cancel_order",
-                    {
-                        "order_id": (
-                            pending_cancellation.order_id
-                        ),
-                    },
-                    tool_execution_traces,
-                    event_callback,
-                )
-            )
-
-            if not cancellation_result["success"]:
-
-                return (
-                    "Cancellation could not be confirmed. "
-                    "Please check your order status."
-                )
-
-            cancelled_order = (
-                cancellation_result["data"]
-            )
-
-            if cancelled_order["status"] != "CANCELLED":
-
-                return (
-                    "Cancellation could not be verified. "
-                    "Please check your order status."
-                )
-
-            return (
-                "Your order has been cancelled "
-                "successfully!\n\n"
-                f"Order ID: "
-                f"{cancelled_order['order_id']}\n"
-                f"Status: "
-                f"{cancelled_order['status']}\n"
-                f"Order total: "
-                f"₹{cancelled_order['total']:.2f}"
-            )
-
-        # Any unrelated message invalidates
-        # the previous cancellation approval.
-
-        user_conversation.pending_cancellation_confirmation = None
-
-    # Check whether the customer is requesting
-    # a new cancellation.
-
-    if not is_cancellation_request(
-        customer_message
-    ):
-        return None
-
-    # Never keep placement and cancellation
-    # confirmations active simultaneously.
+    # Placement and cancellation confirmations
+    # must never be active simultaneously.
 
     user_conversation.pending_order_confirmation = None
 
-    order_history_result = (
-        await execute_traced_tool(
-            mcp_client_session,
-            "list_orders",
-            {},
-            tool_execution_traces,
-            event_callback,
-        )
+    user_conversation.pending_cancellation_confirmation = None
+
+    order_history_result = await execute_traced_tool(
+        mcp_client_session,
+        "list_orders",
+        {},
+        tool_execution_traces,
+        event_callback,
     )
 
     if not order_history_result["success"]:
@@ -268,11 +249,9 @@ async def handle_order_cancellation(
             "Please try again."
         )
 
-    customer_orders = (
-        order_history_result["data"].get(
-            "orders",
-            [],
-        )
+    customer_orders = order_history_result["data"].get(
+        "orders",
+        [],
     )
 
     if not customer_orders:
@@ -293,8 +272,8 @@ async def handle_order_cancellation(
 
     if explicitly_requests_latest_order:
 
-        # The Commerce API returns orders
-        # in descending creation-time order.
+        # Order history is returned in descending
+        # creation-time order by the Commerce API.
 
         selected_order = customer_orders[0]
 
@@ -325,16 +304,14 @@ async def handle_order_cancellation(
 
             selected_order = customer_orders[0]
 
-    order_tracking_result = (
-        await execute_traced_tool(
-            mcp_client_session,
-            "track_order",
-            {
-                "order_id": selected_order["order_id"],
-            },
-            tool_execution_traces,
-            event_callback,
-        )
+    order_tracking_result = await execute_traced_tool(
+        mcp_client_session,
+        "track_order",
+        {
+            "order_id": selected_order["order_id"],
+        },
+        tool_execution_traces,
+        event_callback,
     )
 
     if not order_tracking_result["success"]:
@@ -349,10 +326,8 @@ async def handle_order_cancellation(
 
         return (
             "This order cannot be cancelled.\n\n"
-            f"Order ID: "
-            f"{selected_order['order_id']}\n"
-            f"Current status: "
-            f"{selected_order['status']}"
+            f"Order ID: {selected_order['order_id']}\n"
+            f"Current status: {selected_order['status']}"
         )
 
     user_conversation.pending_cancellation_confirmation = (
@@ -388,5 +363,108 @@ async def handle_order_cancellation(
         f"Items:\n{order_items_message}\n"
         f"Total: ₹{selected_order['total']:.2f}\n\n"
         "Reply 'yes, cancel my order' to confirm "
-        "or 'no' to keep your order."
+        "or 'no' to keep your order.\n\n"
+        "This confirmation expires in 60 seconds."
     )
+
+
+async def handle_order_cancellation(
+    customer_message,
+    user_conversation,
+    mcp_client_session,
+    tool_execution_traces,
+    execute_traced_tool,
+    event_callback=None,
+) -> str | None:
+
+    pending_cancellation = (
+        user_conversation
+        .pending_cancellation_confirmation
+    )
+
+    if pending_cancellation is not None:
+
+        if is_cancellation_rejection(
+            customer_message
+        ):
+
+            user_conversation.pending_cancellation_confirmation = None
+
+            return (
+                "Your cancellation request has been "
+                "withdrawn. No cancellation was performed."
+            )
+
+        if is_cancellation_approval(
+            customer_message
+        ):
+
+            # Consume the pending confirmation before
+            # executing any sensitive operation.
+
+            user_conversation.pending_cancellation_confirmation = None
+
+            return await execute_confirmed_cancellation(
+                pending_cancellation,
+                mcp_client_session,
+                tool_execution_traces,
+                execute_traced_tool,
+                event_callback,
+            )
+
+        # Any message other than an explicit approval
+        # or rejection invalidates the previous preview.
+
+        user_conversation.pending_cancellation_confirmation = None
+
+        # A repeated cancellation request may create
+        # a fresh preview, but cannot cancel directly.
+
+        if not is_cancellation_request(
+            customer_message
+        ):
+
+            # Return a deterministic response instead
+            # of allowing Gemini to describe stale state.
+
+            return (
+                "Your previous cancellation confirmation "
+                "is no longer active. "
+                "No cancellation was performed.\n\n"
+                "If you still want to cancel your order, "
+                "please request cancellation again. "
+                "Otherwise, you can resend your new request."
+            )
+
+    # Handle a new cancellation request.
+
+    if is_cancellation_request(
+        customer_message
+    ):
+
+        return await create_cancellation_preview(
+            customer_message,
+            user_conversation,
+            mcp_client_session,
+            tool_execution_traces,
+            execute_traced_tool,
+            event_callback,
+        )
+
+    # Prevent a cancellation-specific approval from
+    # accidentally reaching the placement controller.
+
+    if is_cancellation_specific_approval(
+        customer_message
+    ):
+
+        return (
+            "There is no active cancellation confirmation. "
+            "No cancellation was performed. "
+            "Please request cancellation first."
+        )
+
+    # Ordinary conversation continues through
+    # the remaining agent execution pipeline.
+
+    return None

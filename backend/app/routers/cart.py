@@ -1,4 +1,3 @@
-
 from fastapi import (
     APIRouter,
     Depends,
@@ -60,6 +59,16 @@ def add_item_to_cart(
         authenticated_user.id,
         lock_cart=True,
     )
+
+    if (
+        cart_item_request.expected_cart_version is not None
+        and user_cart.version != cart_item_request.expected_cart_version
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Cart changed since validation. Refresh and validate again.",
+        )
+
 
     user_profile = get_user_profile(
         database_session,
@@ -150,6 +159,16 @@ def update_cart_item_quantity(
         authenticated_user.id,
         lock_cart=True,
     )
+
+    if (
+        cart_item_request.expected_cart_version is not None
+        and user_cart.version != cart_item_request.expected_cart_version
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Cart changed since validation. Refresh and validate again.",
+        )
+
 
     existing_cart_item = get_cart_item(
         database_session,

@@ -1,4 +1,3 @@
-
 from typing import Annotated
 
 from pydantic import Field
@@ -143,6 +142,9 @@ async def add_to_cart(
         Field(ge=1, le=50),
     ] = 1,
 
+    expected_cart_version: Annotated[
+        int | None, Field(ge=1),
+    ] = None,
 ) -> dict:
     """
     Add a selected dish to the user's shopping cart.
@@ -160,6 +162,7 @@ async def add_to_cart(
         request_body={
             "dish_id": dish_id,
             "quantity": quantity,
+            "expected_cart_version": expected_cart_version,
         },
     )
 
@@ -330,6 +333,9 @@ async def update_cart_item(
         int,
         Field(ge=1, le=50),
     ],
+    expected_cart_version: Annotated[
+        int | None, Field(ge=1),
+    ] = None,
 ) -> dict:
     """
     Change the quantity of an existing cart item.
@@ -340,6 +346,7 @@ async def update_cart_item(
         endpoint_path=f"/api/cart/items/{dish_id}",
         request_body={
             "quantity": quantity,
+            "expected_cart_version": expected_cart_version,
         },
     )
 

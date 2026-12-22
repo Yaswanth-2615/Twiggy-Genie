@@ -1,6 +1,4 @@
-
 import json
-import re
 
 from decimal import Decimal
 from time import perf_counter
@@ -42,33 +40,16 @@ from backend.app.agent.mcp_client import (
 )
 
 
-# ==========================================================
-# EXTRACT CUSTOMER BUDGET
-# ==========================================================
-
-def extract_requested_budget(
-    customer_message: str,
-) -> Decimal | None:
-
-    budget_pattern = (
-        r"(?:under|below|within|budget(?:\s+of)?|"
-        r"maximum|at most|up to)\s*"
-        r"(?:₹|rs\.?|inr)?\s*"
-        r"([\d,]+(?:\.\d{1,2})?)"
-    )
-
-    budget_match = re.search(
-        budget_pattern,
-        customer_message,
-        flags=re.IGNORECASE,
-    )
-
-    if budget_match is None:
-        return None
-
-    return Decimal(
-        budget_match.group(1).replace(",", "")
-    )
+from backend.app.agent.conversation_preferences import (
+    update_conversation_preferences,
+    build_effective_customer_preferences,
+)
+from backend.app.agent.tool_guardrails import (
+    execute_guarded_tool,
+    filter_discovery_tool_result,
+    validate_cart_preferences,
+    build_guardrail_failure,
+)
 
 
 # ==========================================================
@@ -81,7 +62,11 @@ async def execute_traced_tool(
     tool_arguments: dict,
     tool_execution_traces: list,
     event_callback=None,
+    effective_customer_preferences=None,
 ) -> dict:
+
+    if len(tool_execution_traces) >= AGENT_MAXIMUM_TOOL_CALLS:
+        return build_guardrail_failure(["Tool execution limit reached."])
 
     tool_start_time = perf_counter()
 
@@ -103,6 +88,17 @@ async def execute_traced_tool(
         tool_name,
         tool_arguments,
     )
+
+    if effective_customer_preferences is not None:
+        tool_result = filter_discovery_tool_result(
+            tool_name, tool_result, effective_customer_preferences
+        )
+        if tool_name == "preview_order" and tool_result["success"]:
+            validation_errors = validate_cart_preferences(
+                tool_result["data"]["cart"], effective_customer_preferences
+            )
+            if validation_errors:
+                tool_result = build_guardrail_failure(validation_errors)
 
     # Record tool execution performance.
 
@@ -144,6 +140,7 @@ async def handle_pending_order_confirmation(
     mcp_client_session,
     tool_execution_traces: list,
     event_callback=None,
+    effective_customer_preferences=None,
 ) -> str | None:
 
     pending_confirmation = (
@@ -201,23 +198,6 @@ async def handle_pending_order_confirmation(
             "Please request a new preview."
         )
 
-    # Orders above Rs. 2000 require two separate
-    # explicit customer confirmations.
-
-    if (
-        pending_confirmation.requires_high_value_confirmation
-        and not pending_confirmation.first_confirmation_received
-    ):
-
-        pending_confirmation.first_confirmation_received = True
-
-        return (
-            f"Your order total is "
-            f"₹{pending_confirmation.order_total:.2f}. "
-            "Because this exceeds ₹2,000, "
-            "please reply 'yes' again to authorize placement."
-        )
-
     # Retrieve the latest cart before placing the order.
 
     current_cart_result = await execute_traced_tool(
@@ -259,6 +239,35 @@ async def handle_pending_order_confirmation(
         return (
             "Your cart has changed or is no longer valid. "
             "Please review a new order preview."
+        )
+
+    if effective_customer_preferences is not None:
+        validation_errors = validate_cart_preferences(
+            current_cart, effective_customer_preferences
+        )
+        if validation_errors:
+            user_conversation.pending_order_confirmation = None
+            return "Order not placed. " + " ".join(validation_errors)
+
+    if has_confirmation_expired(pending_confirmation):
+        user_conversation.pending_order_confirmation = None
+        return "Your order preview has expired. Please request a new preview."
+
+    # Orders above Rs. 2000 require two separate
+    # explicit customer confirmations.
+
+    if (
+        pending_confirmation.requires_high_value_confirmation
+        and not pending_confirmation.first_confirmation_received
+    ):
+
+        pending_confirmation.first_confirmation_received = True
+
+        return (
+            f"Your order total is "
+            f"₹{pending_confirmation.order_total:.2f}. "
+            "Because this exceeds ₹2,000, "
+            "please reply 'yes' again to authorize placement."
         )
 
     # Consume the local confirmation before placement.
@@ -401,6 +410,25 @@ async def run_genie_agent(
             customer_message,
         )
 
+        update_conversation_preferences(
+            user_conversation.preferences, customer_message
+        )
+        effective_customer_preferences = build_effective_customer_preferences(
+            user_profile, user_conversation.preferences
+        )
+        previous_order_confirmation = user_conversation.pending_order_confirmation
+        previous_cancellation_confirmation = user_conversation.pending_cancellation_confirmation
+
+        async def execute_preference_aware_tool(
+            mcp_client_session, tool_name, tool_arguments,
+            tool_execution_traces, event_callback=None,
+        ):
+            return await execute_traced_tool(
+                mcp_client_session, tool_name, tool_arguments,
+                tool_execution_traces, event_callback,
+                effective_customer_preferences,
+            )
+
         # Create an authenticated MCP client session.
         # Every tool call uses the current user's token.
 
@@ -452,6 +480,7 @@ async def run_genie_agent(
                     mcp_client_session,
                     tool_execution_traces,
                     event_callback,
+                    effective_customer_preferences,
                 )
             )
 
@@ -498,27 +527,20 @@ async def run_genie_agent(
             # STEP 4: PREPARE CUSTOMER PROFILE CONTEXT
             # ==============================================
 
-            requested_budget = extract_requested_budget(
-                customer_message
+            user_profile_context = json.dumps(
+                effective_customer_preferences, default=str
+            )
+            confirmation_was_interrupted = (
+                previous_order_confirmation is not None
+                or previous_cancellation_confirmation is not None
             )
 
-            # Only selected profile information
-            # is sent to Gemini.
-            #
-            # Passwords, access tokens and database
-            # credentials are never included.
-
-            user_profile_context = json.dumps({
-                "city": user_profile["city"],
-                "diet": user_profile["diet"],
-                "allergens": user_profile["allergens"],
-                "default_budget": user_profile["budget"],
-                "requested_budget": (
-                    float(requested_budget)
-                    if requested_budget is not None
-                    else None
-                ),
-            })
+            if confirmation_was_interrupted:
+                user_profile_context += (
+                    "\nPrevious confirmation was withdrawn. No transaction "
+                    "was authorized by this message. Do not request approval "
+                    "unless a new preview is successfully created."
+                )
 
             # Copy existing conversation history.
 
@@ -527,6 +549,7 @@ async def run_genie_agent(
             )
 
             executed_tool_count = 0
+            last_guardrail_error = None
 
             # ==============================================
             # STEP 5: INITIALIZE GEMINI CLIENT
@@ -651,7 +674,7 @@ async def run_genie_agent(
                         # Prevent unlimited tool execution.
 
                         if (
-                            executed_tool_count
+                            max(executed_tool_count, len(tool_execution_traces))
                             >= AGENT_MAXIMUM_TOOL_CALLS
                         ):
 
@@ -710,14 +733,19 @@ async def run_genie_agent(
                         else:
 
                             tool_result = (
-                                await execute_traced_tool(
+                                await execute_guarded_tool(
                                     mcp_client_session,
                                     tool_name,
                                     tool_arguments,
                                     tool_execution_traces,
+                                    effective_customer_preferences,
+                                    execute_preference_aware_tool,
                                     event_callback,
                                 )
                             )
+
+                        if not tool_result["success"] and tool_result.get("validation_errors"):
+                            last_guardrail_error = tool_result["error"]
 
                         # ==================================
                         # STEP 10: HANDLE ORDER PREVIEW
@@ -731,44 +759,6 @@ async def run_genie_agent(
                             order_preview = (
                                 tool_result["data"]
                             )
-
-                            preview_total = Decimal(
-                                str(
-                                    order_preview[
-                                        "cart"
-                                    ]["total"]
-                                )
-                            )
-
-                            # ==============================
-                            # BUDGET SAFETY GUARDRAIL
-                            # ==============================
-
-                            if (
-                                requested_budget is not None
-                                and preview_total
-                                > requested_budget
-                            ):
-
-                                user_conversation.pending_order_confirmation = None
-
-                                return build_chat_response(
-                                    user_conversation,
-                                    (
-                                        f"Your cart costs "
-                                        f"₹{preview_total:.2f}, "
-                                        "which exceeds your "
-                                        "requested budget of "
-                                        f"₹{requested_budget:.2f}. "
-                                        "Would you like to "
-                                        "modify the cart?"
-                                    ),
-                                    tool_execution_traces,
-                                    input_token_count,
-                                    output_token_count,
-                                    total_token_count,
-                                    request_start_time,
-                                )
 
                             # Ensure placement and
                             # cancellation confirmations
@@ -846,6 +836,34 @@ async def run_genie_agent(
             # ==============================================
             # STEP 12: RETURN FINAL RESPONSE
             # ==============================================
+
+            if last_guardrail_error:
+                response_message = (
+                    "A requested operation was blocked: " + last_guardrail_error
+                    + "\n\n" + response_message
+                )
+            if confirmation_was_interrupted:
+                successful_tool_names = list(dict.fromkeys(
+                    execution["tool_name"]
+                    for execution in tool_execution_traces
+                    if execution["success"]
+                ))
+                response_message = (
+                    "Your previous confirmation is no longer active. "
+                    "No order was placed or cancelled by that confirmation. "
+                    "Request a fresh order preview before approving placement."
+                )
+                if successful_tool_names:
+                    response_message += (
+                        "\n\nCompleted tools: "
+                        + ", ".join(successful_tool_names)
+                        + ". Review your current cart before continuing."
+                    )
+                if last_guardrail_error:
+                    response_message += (
+                        "\n\nA requested operation was blocked: "
+                        + last_guardrail_error
+                    )
 
             return build_chat_response(
                 user_conversation,
