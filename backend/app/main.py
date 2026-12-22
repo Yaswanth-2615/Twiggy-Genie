@@ -2,10 +2,13 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.app.routers.auth import router as auth_router
+
+
 app = FastAPI(
     title="Twiggy Genie API",
     description="AI-powered food ordering platform",
-    version="0.1.0",
+    version="0.2.0",
 )
 
 app.add_middleware(
@@ -16,12 +19,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth_router)
+
 
 @app.get("/")
 def root():
     return {
         "application": "Twiggy Genie",
-        "version": "0.1.0",
+        "version": "0.2.0",
         "status": "running",
     }
 
