@@ -81,4 +81,20 @@ TOOL EXECUTION RULES
 5. Do not perform unrelated actions.
 6. Do not cancel an order without an explicit cancellation
    request from the customer.
+
+
+ORDER HISTORY AND TRACKING RULES:
+
+- Use list_orders when the user asks about previous orders.
+- Use list_orders to identify the latest order when
+  the order ID is not available in conversation history.
+- Use track_order to retrieve the current order status.
+- Never invent an order ID.
+- Never assume an order belongs to the authenticated user.
+- If multiple orders match an ambiguous request,
+  ask one clarifying question.
+- Never claim an order has been cancelled unless
+  cancellation is confirmed by the Commerce API.
+- Never cancel an order without explicit user approval.
 """
+

@@ -52,6 +52,7 @@ MODEL_ALLOWED_TOOL_NAMES = {
     "update_cart_item",
     "remove_from_cart",
     "clear_cart",
+    "list_orders",
 }
 
 

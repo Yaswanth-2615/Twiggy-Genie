@@ -378,6 +378,36 @@ async def clear_cart() -> dict:
     )
 
 
+# ==========================================================
+# TOOL 12: LIST USER ORDERS
+# ==========================================================
+
+@twiggy_mcp_server.tool()
+async def list_orders() -> dict:
+    """
+    Retrieve the authenticated user's order history.
+
+    Use this tool when the user asks about previous
+    orders, their latest order or order history.
+
+    Returns actual order IDs, purchased items,
+    order totals, delivery statuses and cancellation
+    eligibility.
+
+    Only orders belonging to the authenticated
+    user are returned.
+
+    This is a read-only operation.
+    """
+
+    order_history_result = await call_commerce_api(
+        http_method="GET",
+        endpoint_path="/api/orders",
+    )
+
+    return order_history_result
+
+
 
 # ==========================================================
 # STREAMABLE HTTP TRANSPORT
