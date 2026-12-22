@@ -24,6 +24,10 @@ from backend.app.agent.confirmation import (
     is_explicit_order_rejection,
 )
 
+from backend.app.agent.cancellation import (
+    handle_order_cancellation,
+)
+
 from backend.app.agent.gemini_client import (
     MODEL_ALLOWED_TOOL_NAMES,
     create_gemini_client,
@@ -37,6 +41,10 @@ from backend.app.agent.mcp_client import (
     execute_mcp_tool,
 )
 
+
+# ==========================================================
+# EXTRACT CUSTOMER BUDGET
+# ==========================================================
 
 def extract_requested_budget(
     customer_message: str,
@@ -63,6 +71,10 @@ def extract_requested_budget(
     )
 
 
+# ==========================================================
+# EXECUTE MCP TOOL WITH PERFORMANCE TRACKING
+# ==========================================================
+
 async def execute_traced_tool(
     mcp_client_session,
     tool_name: str,
@@ -73,6 +85,8 @@ async def execute_traced_tool(
 
     tool_start_time = perf_counter()
 
+    # Notify the streaming client that a tool has started.
+
     if event_callback:
         await event_callback(
             "tool_started",
@@ -82,11 +96,15 @@ async def execute_traced_tool(
             },
         )
 
+    # Execute the actual authenticated MCP tool.
+
     tool_result = await execute_mcp_tool(
         mcp_client_session,
         tool_name,
         tool_arguments,
     )
+
+    # Record tool execution performance.
 
     tool_execution_trace = {
         "tool_name": tool_name,
@@ -102,6 +120,8 @@ async def execute_traced_tool(
         tool_execution_trace
     )
 
+    # Notify the streaming client that the tool has completed.
+
     if event_callback:
         await event_callback(
             "tool_completed",
@@ -113,6 +133,10 @@ async def execute_traced_tool(
 
     return tool_result
 
+
+# ==========================================================
+# TRUSTED ORDER PLACEMENT CONFIRMATION CONTROLLER
+# ==========================================================
 
 async def handle_pending_order_confirmation(
     customer_message: str,
@@ -126,6 +150,8 @@ async def handle_pending_order_confirmation(
         user_conversation.pending_order_confirmation
     )
 
+    # Prevent placement when no valid preview exists.
+
     if pending_confirmation is None:
 
         if is_explicit_order_approval(
@@ -138,6 +164,8 @@ async def handle_pending_order_confirmation(
 
         return None
 
+    # Handle customer rejection.
+
     if is_explicit_order_rejection(
         customer_message
     ):
@@ -149,16 +177,18 @@ async def handle_pending_order_confirmation(
             "Your cart is still available."
         )
 
+    # Any unrelated request invalidates the previous
+    # order placement confirmation.
+
     if not is_explicit_order_approval(
         customer_message
     ):
 
-        # Any new request invalidates the pending approval.
-        # The customer must review a fresh preview.
-
         user_conversation.pending_order_confirmation = None
 
         return None
+
+    # Reject expired order confirmations.
 
     if has_confirmation_expired(
         pending_confirmation
@@ -170,6 +200,9 @@ async def handle_pending_order_confirmation(
             "Your order preview has expired. "
             "Please request a new preview."
         )
+
+    # Orders above Rs. 2000 require two separate
+    # explicit customer confirmations.
 
     if (
         pending_confirmation.requires_high_value_confirmation
@@ -184,6 +217,8 @@ async def handle_pending_order_confirmation(
             "Because this exceeds ₹2,000, "
             "please reply 'yes' again to authorize placement."
         )
+
+    # Retrieve the latest cart before placing the order.
 
     current_cart_result = await execute_traced_tool(
         mcp_client_session,
@@ -208,6 +243,9 @@ async def handle_pending_order_confirmation(
         str(current_cart["total"])
     )
 
+    # Verify that the cart has not changed since
+    # the customer reviewed the order preview.
+
     if (
         current_cart["cart_version"]
         != pending_confirmation.cart_version
@@ -223,10 +261,16 @@ async def handle_pending_order_confirmation(
             "Please review a new order preview."
         )
 
-    # Consume local approval before attempting placement.
-    # The Commerce API also consumes the confirmation ID.
+    # Consume the local confirmation before placement.
+    # This prevents repeated chat confirmations.
+    #
+    # The Commerce API independently validates and
+    # consumes the database confirmation ID.
 
     user_conversation.pending_order_confirmation = None
+
+    # Only the trusted Python controller can execute
+    # the place_order tool.
 
     placed_order_result = await execute_traced_tool(
         mcp_client_session,
@@ -255,6 +299,9 @@ async def handle_pending_order_confirmation(
 
     placed_order = placed_order_result["data"]
 
+    # Return a deterministic success message based
+    # on the actual Commerce API response.
+
     return (
         "Your order has been placed successfully!\n\n"
         f"Order ID: {placed_order['order_id']}\n"
@@ -266,20 +313,41 @@ async def handle_pending_order_confirmation(
     )
 
 
+# ==========================================================
+# BUILD FINAL CHAT RESPONSE
+# ==========================================================
+
 def build_chat_response(
-    user_conversation,
-    response_message,
-    tool_execution_traces,
-    input_token_count,
-    output_token_count,
-    total_token_count,
-    request_start_time,
-):
+    user_conversation: UserConversation,
+    response_message: str,
+    tool_execution_traces: list,
+    input_token_count: int,
+    output_token_count: int,
+    total_token_count: int,
+    request_start_time: float,
+) -> dict:
+
+    # Save the assistant response in conversation history.
 
     add_text_to_conversation(
         user_conversation,
         "model",
         response_message,
+    )
+
+    # Check both types of pending confirmations.
+
+    requires_customer_confirmation = (
+        user_conversation.pending_order_confirmation
+        is not None
+        or
+        user_conversation.pending_cancellation_confirmation
+        is not None
+    )
+
+    response_time_milliseconds = round(
+        (perf_counter() - request_start_time) * 1000,
+        2,
     )
 
     return {
@@ -289,18 +357,20 @@ def build_chat_response(
         "message": response_message,
         "tool_executions": tool_execution_traces,
         "requires_confirmation": (
-            user_conversation.pending_order_confirmation
-            is not None
+            requires_customer_confirmation
         ),
         "input_tokens": input_token_count,
         "output_tokens": output_token_count,
         "total_tokens": total_token_count,
-        "response_time_milliseconds": round(
-            (perf_counter() - request_start_time) * 1000,
-            2,
+        "response_time_milliseconds": (
+            response_time_milliseconds
         ),
     }
 
+
+# ==========================================================
+# MAIN GENIE AI AGENT
+# ==========================================================
 
 async def run_genie_agent(
     customer_message: str,
@@ -318,7 +388,12 @@ async def run_genie_agent(
     output_token_count = 0
     total_token_count = 0
 
+    # Prevent simultaneous requests from modifying
+    # the same conversation state.
+
     async with user_conversation.conversation_lock:
+
+        # Save the latest customer message.
 
         add_text_to_conversation(
             user_conversation,
@@ -326,9 +401,49 @@ async def run_genie_agent(
             customer_message,
         )
 
+        # Create an authenticated MCP client session.
+        # Every tool call uses the current user's token.
+
         async with create_authenticated_mcp_session(
             access_token
         ) as mcp_client_session:
+
+            # ==============================================
+            # STEP 1: TRUSTED CANCELLATION CONTROLLER
+            # ==============================================
+
+            # Cancellation must be checked before order
+            # placement confirmation.
+            #
+            # This prevents a cancellation approval
+            # from being interpreted as placement approval.
+
+            cancellation_response = (
+                await handle_order_cancellation(
+                    customer_message,
+                    user_conversation,
+                    mcp_client_session,
+                    tool_execution_traces,
+                    execute_traced_tool,
+                    event_callback,
+                )
+            )
+
+            if cancellation_response is not None:
+
+                return build_chat_response(
+                    user_conversation,
+                    cancellation_response,
+                    tool_execution_traces,
+                    input_token_count,
+                    output_token_count,
+                    total_token_count,
+                    request_start_time,
+                )
+
+            # ==============================================
+            # STEP 2: TRUSTED PLACEMENT CONTROLLER
+            # ==============================================
 
             confirmation_response = (
                 await handle_pending_order_confirmation(
@@ -352,6 +467,10 @@ async def run_genie_agent(
                     request_start_time,
                 )
 
+            # ==============================================
+            # STEP 3: DISCOVER AVAILABLE MCP TOOLS
+            # ==============================================
+
             available_mcp_tools = (
                 await discover_mcp_tools(
                     mcp_client_session
@@ -363,17 +482,31 @@ async def run_genie_agent(
                 for available_tool in available_mcp_tools
             }
 
+            # Convert authorized MCP tool schemas
+            # into Gemini function declarations.
+            #
+            # place_order and cancel_order must remain
+            # excluded from direct Gemini control.
+
             gemini_tool_declarations = (
                 build_gemini_tool_declarations(
                     available_mcp_tools
                 )
             )
 
+            # ==============================================
+            # STEP 4: PREPARE CUSTOMER PROFILE CONTEXT
+            # ==============================================
+
             requested_budget = extract_requested_budget(
                 customer_message
             )
 
-            # Only selected profile fields are sent to Gemini.
+            # Only selected profile information
+            # is sent to Gemini.
+            #
+            # Passwords, access tokens and database
+            # credentials are never included.
 
             user_profile_context = json.dumps({
                 "city": user_profile["city"],
@@ -387,19 +520,33 @@ async def run_genie_agent(
                 ),
             })
 
+            # Copy existing conversation history.
+
             conversation_contents = list(
                 user_conversation.conversation_history
             )
 
             executed_tool_count = 0
 
+            # ==============================================
+            # STEP 5: INITIALIZE GEMINI CLIENT
+            # ==============================================
+
             gemini_client = create_gemini_client()
 
             try:
 
+                # ==========================================
+                # STEP 6: AGENT REASONING LOOP
+                # ==========================================
+
                 for reasoning_round in range(
                     AGENT_MAXIMUM_TOOL_CALLS + 1
                 ):
+
+                    # Generate a Gemini response.
+                    # Retry handling is implemented
+                    # inside gemini_client.py.
 
                     gemini_response = (
                         await generate_gemini_response(
@@ -409,6 +556,10 @@ async def run_genie_agent(
                             user_profile_context,
                         )
                     )
+
+                    # ======================================
+                    # STEP 7: RECORD TOKEN USAGE
+                    # ======================================
 
                     usage_metadata = (
                         gemini_response.usage_metadata
@@ -431,6 +582,8 @@ async def run_genie_agent(
                             or 0
                         )
 
+                    # Handle an empty Gemini response.
+
                     if not gemini_response.candidates:
 
                         response_message = (
@@ -452,9 +605,17 @@ async def run_genie_agent(
 
                         break
 
+                    # Preserve the complete model content,
+                    # including function calls and any
+                    # Gemini thought signatures.
+
                     conversation_contents.append(
                         model_content
                     )
+
+                    # ======================================
+                    # STEP 8: EXTRACT REQUESTED TOOL CALLS
+                    # ======================================
 
                     requested_function_calls = [
                         response_part.function_call
@@ -464,6 +625,9 @@ async def run_genie_agent(
                         if response_part.function_call
                         is not None
                     ]
+
+                    # If Gemini does not request any tools,
+                    # use its final natural-language response.
 
                     if not requested_function_calls:
 
@@ -476,18 +640,28 @@ async def run_genie_agent(
 
                     function_response_parts = []
 
+                    # ======================================
+                    # STEP 9: EXECUTE AUTHORIZED MCP TOOLS
+                    # ======================================
+
                     for requested_function_call in (
                         requested_function_calls
                     ):
+
+                        # Prevent unlimited tool execution.
 
                         if (
                             executed_tool_count
                             >= AGENT_MAXIMUM_TOOL_CALLS
                         ):
+
                             return build_chat_response(
                                 user_conversation,
-                                "I reached the tool execution "
-                                "limit. Please review your cart.",
+                                (
+                                    "I reached the tool "
+                                    "execution limit. "
+                                    "Please review your cart."
+                                ),
                                 tool_execution_traces,
                                 input_token_count,
                                 output_token_count,
@@ -506,8 +680,20 @@ async def run_genie_agent(
 
                         executed_tool_count += 1
 
+                        # ==================================
+                        # TOOL AUTHORIZATION GUARDRAIL
+                        # ==================================
+
+                        # Explicitly block sensitive tools,
+                        # even if the model attempts to
+                        # generate an unauthorized call.
+
                         if (
-                            tool_name
+                            tool_name in {
+                                "place_order",
+                                "cancel_order",
+                            }
+                            or tool_name
                             not in MODEL_ALLOWED_TOOL_NAMES
                             or tool_name
                             not in available_tool_names
@@ -533,6 +719,10 @@ async def run_genie_agent(
                                 )
                             )
 
+                        # ==================================
+                        # STEP 10: HANDLE ORDER PREVIEW
+                        # ==================================
+
                         if (
                             tool_name == "preview_order"
                             and tool_result["success"]
@@ -549,6 +739,10 @@ async def run_genie_agent(
                                     ]["total"]
                                 )
                             )
+
+                            # ==============================
+                            # BUDGET SAFETY GUARDRAIL
+                            # ==============================
 
                             if (
                                 requested_budget is not None
@@ -576,6 +770,15 @@ async def run_genie_agent(
                                     request_start_time,
                                 )
 
+                            # Ensure placement and
+                            # cancellation confirmations
+                            # cannot remain active together.
+
+                            user_conversation.pending_cancellation_confirmation = None
+
+                            # Save the valid order preview
+                            # for explicit customer approval.
+
                             user_conversation.pending_order_confirmation = (
                                 build_pending_order_confirmation(
                                     order_preview
@@ -583,7 +786,12 @@ async def run_genie_agent(
                             )
 
                             # Stop immediately after preview.
-                            # Never place an order in this turn.
+                            #
+                            # The model cannot place an order
+                            # during the same request.
+                            #
+                            # A separate customer message
+                            # must authorize placement.
 
                             return build_chat_response(
                                 user_conversation,
@@ -597,12 +805,19 @@ async def run_genie_agent(
                                 request_start_time,
                             )
 
+                        # ==================================
+                        # STEP 11: RETURN TOOL DATA TO GEMINI
+                        # ==================================
+
                         function_response_parts.append(
                             types.Part.from_function_response(
                                 name=tool_name,
                                 response=tool_result,
                             )
                         )
+
+                    # Gemini receives actual MCP results
+                    # and continues its reasoning process.
 
                     conversation_contents.append(
                         types.Content(
@@ -613,6 +828,8 @@ async def run_genie_agent(
 
                 else:
 
+                    # Handle the reasoning limit safely.
+
                     response_message = (
                         "I reached the reasoning limit. "
                         "Please review your cart or try "
@@ -621,7 +838,14 @@ async def run_genie_agent(
 
             finally:
 
+                # Always release the Gemini async client,
+                # including when an exception occurs.
+
                 await gemini_client.aio.aclose()
+
+            # ==============================================
+            # STEP 12: RETURN FINAL RESPONSE
+            # ==============================================
 
             return build_chat_response(
                 user_conversation,

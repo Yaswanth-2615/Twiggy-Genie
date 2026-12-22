@@ -12,6 +12,10 @@ from backend.app.agent.configuration import (
     AGENT_MAXIMUM_HISTORY_MESSAGES,
 )
 
+from backend.app.agent.cancellation import (
+    PendingCancellationConfirmation,
+)
+
 
 @dataclass
 class PendingOrderConfirmation:
@@ -42,6 +46,10 @@ class UserConversation:
 
     pending_order_confirmation: (
         PendingOrderConfirmation | None
+    ) = None
+
+    pending_cancellation_confirmation: (
+        PendingCancellationConfirmation | None
     ) = None
 
     conversation_lock: asyncio.Lock = field(
@@ -79,6 +87,7 @@ def get_user_conversation(
 ) -> UserConversation:
 
     if conversation_id is None:
+
         return create_conversation(user_id)
 
     conversation_key = (
@@ -91,6 +100,7 @@ def get_user_conversation(
     )
 
     if user_conversation is None:
+
         raise LookupError(
             "Conversation not found."
         )
