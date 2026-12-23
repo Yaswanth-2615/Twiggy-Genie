@@ -1,0 +1,10 @@
+export type Cart = {items:{dish_id:string;dish_name:string;restaurant_name:string;quantity:number;unit_price:number;item_total:number}[];total:number;cart_version:number;estimated_delivery_minutes:number;validation_errors:string[];requires_extra_confirmation:boolean};
+export type Order = {order_id:string;status:string;total:number;estimated_delivery_minutes:number;items:{dish_name:string;quantity:number}[]};
+export type StreamEvent = {event:string;data:Record<string,unknown>};
+export async function streamChat(token:string,message:string,conversationId:string|null,onEvent:(event:StreamEvent)=>void,signal:AbortSignal){
+ const base=process.env.NEXT_PUBLIC_API_BASE_URL||'http://127.0.0.1:8000';
+ const response=await fetch(`${base}/api/chat/stream`,{method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',Accept:'text/event-stream'},body:JSON.stringify({message,...(conversationId?{conversation_id:conversationId}:{})}),signal});
+ if(!response.ok||!response.body)throw new Error(`Chat request failed (${response.status})`);
+ const reader=response.body.getReader();const decoder=new TextDecoder();let buffer='';let finished=false;
+ try{while(true){const {value,done}=await reader.read();buffer+=decoder.decode(value,{stream:!done});buffer=buffer.replace(/\r\n/g,'\n');let boundary:number;while((boundary=buffer.indexOf('\n\n'))!==-1){const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);const event=frame.split('\n').find(line=>line.startsWith('event:'))?.slice(6).trim();const data=frame.split('\n').filter(line=>line.startsWith('data:')).map(line=>line.slice(5).trimStart()).join('\n');if(event&&data){const payload=JSON.parse(data) as Record<string,unknown>;if(event==='error')throw new Error(String(payload.message||'Genie request failed'));onEvent({event,data:payload});if(event==='final_response')finished=true;}}if(done)break;}if(!finished)throw new Error('Connection ended before the final response. Check your cart and orders before retrying.');}finally{await reader.cancel().catch(()=>undefined);reader.releaseLock();}
+}

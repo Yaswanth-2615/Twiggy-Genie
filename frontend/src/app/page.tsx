@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { BrandLogo } from "@/components/shared/brand-logo";
@@ -18,7 +19,7 @@ export default function Home() {
     <main className={`landing cinematic ${lightTheme ? "light-theme" : ""}`}>
       <header className="navigation">
         <BrandLogo />
-        <a className="navigation-link" href="#experience">The experience ↗</a>
+        <div className="auth-nav"><Link href="/login">Log in</Link><Link className="auth-primary" href="/signup">Get started</Link></div>
         <button className="theme-button" onClick={() => setLightTheme(!lightTheme)} aria-pressed={lightTheme}>{lightTheme ? "☾ Dark" : "☀ Light"}</button>
       </header>
       <section className="hero">
