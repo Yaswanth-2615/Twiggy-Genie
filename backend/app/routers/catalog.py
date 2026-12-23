@@ -1,9 +1,9 @@
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
+from backend.app.services.search_intelligence import normalize_search_query
 
 from backend.app.models import (
     User,
@@ -75,6 +75,10 @@ def search_restaurants(
             status_code=404,
             detail="User profile not found",
         )
+
+    search_query, minimum_spice_level = normalize_search_query(
+        search_query, minimum_spice_level
+    )
 
     # Search open restaurants in the user's city.
     restaurant_query = select(Restaurant).where(
