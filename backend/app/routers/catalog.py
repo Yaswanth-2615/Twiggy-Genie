@@ -1,3 +1,4 @@
+import re
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -60,6 +61,9 @@ def search_restaurants(
         le=100,
     ),
 
+    vegetarian_only: bool = False,
+    dish_name_only: bool = False,
+    include_all_dishes: bool = False,
     authenticated_user: User = Depends(get_current_user),
 
     database_session: Session = Depends(get_db),
@@ -81,6 +85,18 @@ def search_restaurants(
         search_query, minimum_spice_level
     )
 
+    # Accept legacy/manual filter labels as structured filters too.
+    if search_query in {"vegetarian", "vegeterian", "vegetarian meals", "vegeterian meals", "veg meals", "veg"}:
+        vegetarian_only = True
+        search_query = None
+    price_match = re.fullmatch(r"(?:food\s+)?under\s*(?:₹|rs\.?|inr)?\s*(\d+(?:\.\d{1,2})?)", search_query or "")
+    if price_match:
+        # Under is exclusive; explicit API maximum remains inclusive.
+        under_price = float(price_match.group(1))
+        search_query = None
+    else:
+        under_price = None
+
     # Search open restaurants in the user's city.
     restaurant_query = select(Restaurant).where(
         Restaurant.city == user_profile.city,
@@ -99,10 +115,14 @@ def search_restaurants(
     ).all()
 
     matching_restaurants = []
+    excluded_by_distance = 0
+    eligible_restaurants = 0
 
     for restaurant in available_restaurants:
         if not restaurant_serves_profile(restaurant, user_profile):
+            excluded_by_distance += 1
             continue
+        eligible_restaurants += 1
 
         restaurant_dishes = database_session.scalars(
             select(Dish).where(
@@ -121,6 +141,9 @@ def search_restaurants(
             ):
                 continue
 
+            if vegetarian_only and dish.veg_type.lower() != "veg":
+                continue
+
             # Match the user's search keywords.
             if search_query:
                 searchable_text = (
@@ -129,7 +152,9 @@ def search_restaurants(
                     f"{dish.name}"
                 ).lower()
 
-                if search_query.lower() not in searchable_text:
+                if dish_name_only:
+                    searchable_text = dish.name.casefold()
+                if search_query.casefold() not in searchable_text:
                     continue
 
             dish_details = build_dish_response(
@@ -137,6 +162,9 @@ def search_restaurants(
                 restaurant,
                 user_profile,
             )
+
+            if under_price is not None and dish_details["price"] >= under_price:
+                continue
 
             # Apply maximum price filter.
             if maximum_dish_price is not None:
@@ -194,7 +222,7 @@ def search_restaurants(
 
             "matching_dish_count": len(matching_dishes),
 
-            "matching_dishes": matching_dishes[:5],
+            "matching_dishes": matching_dishes if include_all_dishes else matching_dishes[:5],
         }
 
         matching_restaurants.append(restaurant_details)
@@ -212,6 +240,10 @@ def search_restaurants(
         "diet": user_profile.diet,
         "allergens": user_profile.allergens,
         "total": len(matching_restaurants),
+        "eligible_restaurants": eligible_restaurants,
+        "excluded_by_distance": excluded_by_distance,
+        "delivery_radius_km": None,
+        "delivery_mode": "city_wide_simulated",
         "restaurants": matching_restaurants[:maximum_results],
     }
 

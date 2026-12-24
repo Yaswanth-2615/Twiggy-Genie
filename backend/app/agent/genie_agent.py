@@ -496,6 +496,21 @@ async def run_genie_agent(
                     request_start_time,
                 )
 
+            # Explicit checkout UI action bypasses model tool selection, never approval.
+            if customer_message.strip().casefold() == "preview my order. do not place it yet.":
+                result = await execute_preference_aware_tool(
+                    mcp_client_session, "preview_order", {}, tool_execution_traces, event_callback
+                )
+                if result.get("success"):
+                    preview = result["data"]
+                    user_conversation.pending_cancellation_confirmation = None
+                    user_conversation.pending_order_confirmation = build_pending_order_confirmation(preview)
+                    answer = format_order_preview_message(preview)
+                else:
+                    answer = "Unable to preview your order. " + str(result.get("error", "Check your cart and delivery address."))
+                return build_chat_response(user_conversation, answer, tool_execution_traces,
+                    input_token_count, output_token_count, total_token_count, request_start_time)
+
             # ==============================================
             # STEP 3: DISCOVER AVAILABLE MCP TOOLS
             # ==============================================

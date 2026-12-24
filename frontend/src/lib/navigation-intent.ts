@@ -9,7 +9,8 @@ export function navigationIntent(message:string):NavigationIntent {
  if(/^(where is my (latest )?order|track (my |the )?(latest )?order|track order [\w-]+|order kahan hai)$/.test(text))return 'tracking';
  if(match('(?:delivery )?(?:profile|settings|address)(?: page)?')||/^(change my (delivery )?address|edit (my )?(delivery )?address|delivery settings|address badlo|पता बदलो)$/.test(text))return 'profile';
  if(match('(?:discover dishes|dishes|results|options|matches)(?: page)?')||/^(dishes dikhao|options dikhao|व्यंजन दिखाओ)$/.test(text))return 'discovery';
- if(match('(?:home|chat|genie chat|main page)')||/^(go home|return to chat)$/.test(text))return 'home';
+ if(match('(?:home|main page)')||/^go home$/.test(text))return 'home';
+ if(match('(?:chat|genie chat|chat history)')||/^return to chat$/.test(text))return 'chat';
  if(/^(go back|back|previous page)$/.test(text))return 'back';
  if(/^(find|search(?: for)?|suggest|recommend|show(?: me)?)\b/.test(text)&&/\b(food|dishes|dish|menu|restaurants?|biryani|pizza|dinner|lunch|breakfast|options|meals?)\b/.test(text))return 'search';
  return 'chat';
