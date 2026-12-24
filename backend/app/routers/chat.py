@@ -20,7 +20,10 @@ from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
 
-from backend.app.models import User, Profile
+from backend.app.models import User, Profile, ChatArchive, utc_now
+from backend.app.database import SessionLocal
+from sqlalchemy import select
+from backend.app.agent.conversation_store import UserConversation, user_conversations, add_text_to_conversation
 
 from backend.app.routers.auth import (
     get_current_user,
@@ -100,7 +103,14 @@ def load_chat_conversation(
         )
 
     except LookupError:
-
+        with SessionLocal() as db:
+            archive = db.get(ChatArchive, conversation_id)
+            if archive is not None and archive.user_id == user_id:
+                restored = UserConversation(conversation_id=archive.id, user_id=user_id)
+                for message in archive.messages:
+                    add_text_to_conversation(restored, 'model' if message['role'] == 'assistant' else 'user', message['text'])
+                user_conversations[(user_id, archive.id)] = restored
+                return restored
         raise HTTPException(
             status_code=404,
             detail="Conversation not found.",
@@ -111,6 +121,38 @@ def load_chat_conversation(
 # NORMAL CHAT ENDPOINT
 # POST /api/chat
 # ==========================================================
+
+
+def archive_turn(user_id: str, conversation_id: str, question: str, answer: str):
+    # Only completed turns are archived. Pending commerce approvals are not persisted.
+    try:
+        with SessionLocal() as db:
+            row = db.get(ChatArchive, conversation_id)
+            if row is None:
+                row = ChatArchive(id=conversation_id, user_id=user_id, title=question[:100], messages=[])
+                db.add(row)
+            if row.user_id != user_id:
+                return
+            row.messages = [*row.messages, {'role': 'user', 'text': question}, {'role': 'assistant', 'text': answer}]
+            row.updated_at = utc_now()
+            db.commit()
+    except Exception:
+        # A history write failure must not cause a completed commerce action to be retried.
+        application_logger.exception('Unable to archive completed chat turn')
+
+@router.get('/history')
+def list_history(authenticated_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(ChatArchive).where(ChatArchive.user_id == authenticated_user.id).order_by(ChatArchive.updated_at.desc()).limit(100)).all()
+    return {'conversations': [{'id': row.id, 'title': row.title} for row in rows]}
+
+@router.get('/history/{conversation_id}')
+def read_history(conversation_id: str, authenticated_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = db.get(ChatArchive, conversation_id)
+    if row is None or row.user_id != authenticated_user.id:
+        raise HTTPException(status_code=404, detail='Conversation not found.')
+    live = user_conversations.get((authenticated_user.id, conversation_id))
+    pending = bool(live and (live.pending_order_confirmation or live.pending_cancellation_confirmation))
+    return {'messages': row.messages, 'requires_confirmation': pending}
 
 @router.post(
     "",
@@ -153,6 +195,7 @@ async def chat_with_genie(
             user_profile=user_profile,
         )
 
+        archive_turn(authenticated_user.id, user_conversation.conversation_id, chat_request.message, chat_response["message"])
         return chat_response
 
     except Exception as agent_exception:
@@ -253,6 +296,7 @@ async def stream_genie_chat(
                     event_callback=publish_streaming_event,
                 )
 
+                archive_turn(authenticated_user.id, user_conversation.conversation_id, chat_request.message, chat_response["message"])
                 await publish_streaming_event(
                     "final_response",
                     chat_response,

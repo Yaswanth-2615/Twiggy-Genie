@@ -1,3 +1,4 @@
+from backend.app.location import restaurant_serves_profile
 
 from decimal import Decimal
 
@@ -93,10 +94,10 @@ def validate_dish_for_cart(
             detail="Restaurant not found",
         )
 
-    if restaurant.city != user_profile.city:
+    if not restaurant_serves_profile(restaurant, user_profile):
         raise HTTPException(
             status_code=400,
-            detail="Restaurant is outside your delivery city",
+            detail="Restaurant is outside your delivery area",
         )
 
     if not restaurant.is_open:
@@ -195,9 +196,9 @@ def build_cart_response(database_session, user_id):
                 f"{restaurant.name} is currently closed"
             )
 
-        if restaurant.city != user_profile.city:
+        if not restaurant_serves_profile(restaurant, user_profile):
             cart_validation_errors.append(
-                f"{dish.name} is outside your delivery city"
+                f"{dish.name} is outside your delivery area"
             )
 
         if not is_dish_compatible_with_profile(

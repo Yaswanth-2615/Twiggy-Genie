@@ -200,3 +200,12 @@ class OrderConfirmation(Base):
     used: Mapped[bool] = mapped_column(
         Boolean, default=False
     )
+
+
+class ChatArchive(Base):
+    __tablename__ = "chat_archives"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    title: Mapped[str] = mapped_column(String(100))
+    messages: Mapped[list] = mapped_column(JSON, default=list)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

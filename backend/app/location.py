@@ -104,3 +104,14 @@ def calculate_estimated_delivery_minutes(
     )
 
     return math.ceil(estimated_delivery_minutes)
+
+
+# Prototype service policy: 5 km straight-line radius when coordinates are known.
+DELIVERY_RADIUS_KM = 5.0
+
+def restaurant_serves_profile(restaurant, profile):
+    if restaurant.city != profile.city:
+        return False
+    if profile.lat is None or profile.lng is None:
+        return True  # City-only browsing; exact delivery coverage is not verified.
+    return calculate_distance_km(profile.lat, profile.lng, restaurant.lat, restaurant.lng) <= DELIVERY_RADIUS_KM

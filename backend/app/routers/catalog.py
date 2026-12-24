@@ -3,6 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.database import get_db
+from backend.app.location import restaurant_serves_profile
 from backend.app.services.search_intelligence import normalize_search_query
 
 from backend.app.models import (
@@ -100,6 +101,8 @@ def search_restaurants(
     matching_restaurants = []
 
     for restaurant in available_restaurants:
+        if not restaurant_serves_profile(restaurant, user_profile):
+            continue
 
         restaurant_dishes = database_session.scalars(
             select(Dish).where(
@@ -243,10 +246,10 @@ def get_restaurant_menu(
             detail="Restaurant not found",
         )
 
-    if restaurant.city != user_profile.city:
+    if not restaurant_serves_profile(restaurant, user_profile):
         raise HTTPException(
             status_code=404,
-            detail="Restaurant not available in your city",
+            detail="Restaurant not available at your selected location",
         )
 
     restaurant_dishes = database_session.scalars(
