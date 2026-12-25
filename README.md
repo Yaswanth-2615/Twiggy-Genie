@@ -219,3 +219,13 @@ Browser speech recognition can mishear commands or capture synthesized speech; v
 ## 13. Documentation maintenance
 
 Update this README and [ARCHITECTURE.md](ARCHITECTURE.md) in the same change as any affected interface, deployment setting or architectural decision. Record the release commit and test evidence; never publish private credentials or claim unexecuted tests. Review setup instructions on a clean checkout before each release.
+
+
+## Demo Access
+
+- Live URL: https://mytwiggygenie.vercel.app
+- Email: demo@gmail.com
+- Password: demo@2004
+
+This account is provided for project evaluation only.
+All food orders and delivery tracking are simulated.
