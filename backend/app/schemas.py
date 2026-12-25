@@ -1,7 +1,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
@@ -121,6 +121,13 @@ class LoginRequest(BaseModel):
 
 class EvalTokenRequest(BaseModel):
     profile: ProfileInput
+
+    @model_validator(mode="before")
+    @classmethod
+    def accept_direct_profile(cls, data):
+        if isinstance(data, dict) and "profile" not in data:
+            return {"profile": data}
+        return data
 
 
 class TokenResponse(BaseModel):
