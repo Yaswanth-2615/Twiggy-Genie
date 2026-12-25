@@ -2,6 +2,7 @@ from typing import Annotated
 
 from pydantic import Field
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 
 from backend.app.mcp_server.authentication import (
     MCPAuthenticationMiddleware,
@@ -437,6 +438,26 @@ mcp_http_application = (
         streamable_http_path="/mcp",
         stateless_http=True,
         json_response=True,
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            validate_host=True,
+            validate_origin=True,
+            allowed_hosts=[
+                "localhost", "localhost:*",
+                "127.0.0.1", "127.0.0.1:*",
+                "[::1]", "[::1]:*",
+                "twiggy-genie-9yue.onrender.com",
+                "twiggy-genie-9yue.onrender.com:443",
+            ],
+            allowed_origins=[
+                "http://localhost:*",
+                "http://127.0.0.1:*",
+                "http://[::1]:*",
+                "https://twiggy-genie-9yue.onrender.com",
+                "https://mytwiggygenie.vercel.app",
+                "https://twiggy-genie-one-fawn.vercel.app",
+            ],
+        ),
     )
 )
 
