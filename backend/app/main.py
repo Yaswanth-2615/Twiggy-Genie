@@ -3,6 +3,8 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from backend.app.database import engine
+from sqlalchemy import text
 
 from fastapi.middleware.cors import (
     CORSMiddleware,
@@ -38,6 +40,11 @@ from backend.app.mcp_server.server import (
 async def application_lifespan(
     application: FastAPI,
 ):
+
+    # Idempotent, additive migration for existing PostgreSQL databases.
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER NOT NULL DEFAULT 0"))
+        connection.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP WITH TIME ZONE"))
 
     async with (
         twiggy_mcp_server.session_manager.run()

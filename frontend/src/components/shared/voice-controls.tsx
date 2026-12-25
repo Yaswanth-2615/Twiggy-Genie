@@ -9,7 +9,11 @@ type Recognition={onstart?:(()=>void)|null;lang:string;continuous:boolean;interi
 type SpeechWindow=Window & {SpeechRecognition?:new()=>Recognition;webkitSpeechRecognition?:new()=>Recognition};
 const normalize=(text:string)=>text.toLowerCase().replace(/[.!?,।]/g,' ').replace(/\s+/g,' ').trim();
 const farewell=new Set(['goodbye','bye','thank you goodbye','thanks goodbye',"that's all",'that is all','thats all','end conversation','close voice','बस इतना ही','अलविदा','bas itna hi']);
-export function VoiceControls({busy,confirmation,reply,replySequence,onSend,onFinish,onOpenChat,error,dishes,compact}:{compact:boolean;busy:boolean;confirmation:boolean;reply:string;replySequence:number;onSend:(text:string)=>void;onFinish:(text:string,answer:string)=>void;onOpenChat:()=>void;error:string;dishes:DiscoveryDish[]}){
+export function VoiceControls({busy,confirmation,reply,replySequence,onSend,onFinish,onOpenChat,error,dishes,compact,navigationReply}:{navigationReply:boolean;compact:boolean;busy:boolean;confirmation:boolean;reply:string;replySequence:number;onSend:(text:string)=>void;onFinish:(text:string,answer:string)=>void;onOpenChat:()=>void;error:string;dishes:DiscoveryDish[]}){
+ const sendRef=useRef(onSend);
+ const replySequenceRef=useRef(replySequence);
+ useEffect(()=>{replySequenceRef.current=replySequence;},[replySequence]);
+ useEffect(()=>{sendRef.current=onSend;},[onSend]);
  const [immersive,setImmersive]=useState(false);
  const [typed,setTyped]=useState('');
  const [settingsOpen,setSettingsOpen]=useState(false);
@@ -51,7 +55,7 @@ export function VoiceControls({busy,confirmation,reply,replySequence,onSend,onFi
  function speak(text:string,returnToChat:boolean){
   if(shutdown.current)return;
   stopWatcher();stopAudio();exitAfterSpeech.current=returnToChat;setSpeaking(true);
-  if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){setSpeaking(false);setNotice('Audio unavailable. Read the reply in chat.');if(returnToChat)closeVoice();return;}
+  if(!window.speechSynthesis||!window.SpeechSynthesisUtterance){setSpeaking(false);setNotice('Audio unavailable. Read the reply in chat.');if(returnToChat)closeVoice();else setResumeTurn(previous=>previous+1);return;}
   const cleaned=text.replace(/[*#`]/g,'').replace(/₹/g,' rupees ').replace(/\s+/g,' ').trim();
   const chunks=cleaned.match(/.{1,180}(?:\s|$)|\S{1,180}/g)??[cleaned];
   let index=0;
@@ -79,20 +83,20 @@ export function VoiceControls({busy,confirmation,reply,replySequence,onSend,onFi
  // eslint-disable-next-line react-hooks/exhaustive-deps
  },[]);
  // Only a new completed server reply is eligible for automatic narration.
- useEffect(()=>{if(shutdown.current||!immersive||busy||!reply||replySequence===lastSpokenSequence.current)return;lastSpokenSequence.current=replySequence;const timer=window.setTimeout(()=>{setAwaiting(false);speak(reply,confirmation);},0);return()=>window.clearTimeout(timer);
+ useEffect(()=>{if(shutdown.current||!immersive||busy||!reply||replySequence===lastSpokenSequence.current)return;lastSpokenSequence.current=replySequenceRef.current;const timer=window.setTimeout(()=>{setAwaiting(false);speak(reply,confirmation||navigationReply);},0);return()=>window.clearTimeout(timer);
  // The sequence identifies the response; playback must not restart on render.
  // eslint-disable-next-line react-hooks/exhaustive-deps
- },[immersive,busy,reply,replySequence,confirmation]);
+ },[immersive,busy,reply,replySequence,confirmation,navigationReply]);
  function startListening(automatic=false){
   if(shutdown.current||busy||confirmation||awaiting||speaking||activeUtterance.current||(automatic&&!sessionOpen.current))return;
   if(recognition.current){recognition.current.stop();return;}
   const browser=window as SpeechWindow;const RecognitionConstructor=browser.SpeechRecognition??browser.webkitSpeechRecognition;
   if(!RecognitionConstructor){setNotice('Speech recognition unavailable. Try Chrome or Edge.');return;}
-  stopWatcher();stopAudio();window.speechSynthesis?.resume();if(!automatic)silentTurns.current=0;sessionOpen.current=true;setImmersive(true);setTranscript('');lastSpokenSequence.current=replySequence;
+  stopWatcher();stopAudio();window.speechSynthesis?.resume();if(!automatic)silentTurns.current=0;sessionOpen.current=true;setImmersive(true);setTranscript('');lastSpokenSequence.current=replySequenceRef.current;
   const session=new RecognitionConstructor();session.lang=language;session.continuous=false;session.interimResults=false;let finalText='';let failed=false;
   session.onresult=event=>{if(recognition.current!==session)return;finalText=Array.from(event.results).filter(result=>result.isFinal).map(result=>result[0].transcript).join(' ').trim().slice(0,4000);if(finalText)setTranscript(finalText);};
   session.onerror=event=>{failed=event.error!=='no-speech';if(recognition.current===session)setNotice(`Microphone: ${event.error}. Check permissions and try again.`);};
-  session.onend=()=>{if(recognition.current!==session)return;recognition.current=null;window.clearTimeout(listeningTimer.current);setListening(false);if(!sessionOpen.current)return;if(failed){closeVoice();return;}if(!finalText){silentTurns.current+=1;if(silentTurns.current>=3){closeVoice();return;}setNotice('Still listening…');setResumeTurn(previous=>previous+1);return;}silentTurns.current=0;if(/^(hey |hi |hello )?genie$/.test(normalize(finalText))){const answer=language==='hi-IN'?'बताइए, क्या खाना चाहेंगे?':'I am here! What are you craving today?';onFinish(finalText,answer);speak(answer,false);return;}if(farewell.has(normalize(finalText))||/^(?:(?:hey )?genie )?(?:that[’']?s all|that is all|thank you|thanks|goodbye|bye)(?: (?:goodbye|bye|genie|thank you|thanks|for now))*$/.test(normalize(finalText))){const answer=language==='hi-IN'?'धन्यवाद! फिर मिलेंगे।':'Thanks for chatting with Genie. See you soon!';onFinish(finalText,answer);speak(answer,true);return;}setAwaiting(true);setNotice('Sending your request…');onSend(finalText);};
+  session.onend=()=>{if(recognition.current!==session)return;recognition.current=null;window.clearTimeout(listeningTimer.current);setListening(false);if(!sessionOpen.current)return;if(failed){closeVoice();return;}if(!finalText){silentTurns.current+=1;if(silentTurns.current>=3){closeVoice();return;}setNotice('Still listening…');setResumeTurn(previous=>previous+1);return;}silentTurns.current=0;if(/^(hey |hi |hello )?genie$/.test(normalize(finalText))){const answer=language==='hi-IN'?'बताइए, क्या खाना चाहेंगे?':'I am here! What are you craving today?';onFinish(finalText,answer);speak(answer,false);return;}if(farewell.has(normalize(finalText))||/^(?:(?:hey )?genie )?(?:that[’']?s all|that is all|thank you|thanks|goodbye|bye)(?: (?:goodbye|bye|genie|thank you|thanks|for now))*$/.test(normalize(finalText))){const answer=language==='hi-IN'?'धन्यवाद! फिर मिलेंगे।':'Thanks for chatting with Genie. See you soon!';onFinish(finalText,answer);speak(answer,true);return;}setAwaiting(true);setNotice('Sending your request…');sendRef.current(finalText);};
   recognition.current=session;try{session.start();listeningTimer.current=window.setTimeout(()=>{if(recognition.current===session)session.stop();},20000);setListening(true);setNotice('Listening…');}catch{recognition.current=null;setListening(false);setNotice('Unable to start microphone. Check browser permissions.');}
  }
  useEffect(()=>{if(shutdown.current||resumeTurn===consumedResume.current||!immersive||busy||confirmation||awaiting||speaking||listening||error)return;const timer=window.setTimeout(()=>{consumedResume.current=resumeTurn;startListening(true);},450);return()=>window.clearTimeout(timer);
@@ -101,7 +105,7 @@ export function VoiceControls({busy,confirmation,reply,replySequence,onSend,onFi
  },[resumeTurn,immersive,busy,confirmation,awaiting,speaking,listening,error]);
  // Standby and interruption recognition never submit ambient speech to commerce.
  useEffect(()=>{
-  if(shutdown.current||(!standby&&!immersive)||welcoming||confirmation||(immersive&&(!speaking||!interruptEnabled||exitAfterSpeech.current)))return;
+  if(shutdown.current||(!standby&&!immersive)||welcoming||busy||confirmation||(immersive&&(!speaking||!interruptEnabled||exitAfterSpeech.current)))return;
   const Constructor=(window as SpeechWindow).SpeechRecognition??(window as SpeechWindow).webkitSpeechRecognition;
   if(!Constructor)return;
   let disposed=false;let watcher:Recognition|null=null;
@@ -120,7 +124,7 @@ export function VoiceControls({busy,confirmation,reply,replySequence,onSend,onFi
     if(!immersive&&words.replace(trigger,'').trim()&&!Array.from(event.results).slice(event.resultIndex).every(result=>result.isFinal))return;
     matched=true;micLog(immersive?"Interruption detected":"Wake word detected");stopWatcher();stopAudio();silentTurns.current=0;setAwaiting(false);
     if(immersive){setNotice('Interrupted. Listening for your request…');setResumeTurn(previous=>previous+1);}
-    else {sessionOpen.current=true;setImmersive(true);lastSpokenSequence.current=replySequence;const command=words.replace(trigger,'').trim();if(command&&Array.from(event.results).slice(event.resultIndex).every(result=>result.isFinal)){setTranscript(command);setAwaiting(true);onSend(command);}else{setNotice('I am here. Listening…');setResumeTurn(previous=>previous+1);}}
+    else {sessionOpen.current=true;setImmersive(true);lastSpokenSequence.current=replySequenceRef.current;const command=words.replace(trigger,'').trim();if(command&&Array.from(event.results).slice(event.resultIndex).every(result=>result.isFinal)){setTranscript(command);setAwaiting(true);sendRef.current(command);}else{setNotice('I am here. Listening…');setResumeTurn(previous=>previous+1);}}
    };
    session.onerror=event=>{if(disposed||shutdown.current||standbyRecognition.current!==session)return;micLog(`Recognition error: ${event.error}`);if(['not-allowed','service-not-allowed'].includes(event.error)){fatal=true;standbyEnabled.current=false;sessionStorage.setItem('twiggy-voice-opt-in','0');setStandby(false);setNotice('Standby microphone unavailable. Enable it again after checking permissions.');}};
    session.onend=()=>{if(standbyRecognition.current===session)standbyRecognition.current=null;if(!disposed&&!shutdown.current&&!matched&&!fatal)schedule(350);};
@@ -130,7 +134,7 @@ export function VoiceControls({busy,confirmation,reply,replySequence,onSend,onFi
   return()=>{disposed=true;window.clearTimeout(watcherTimer.current);if(watcher&&standbyRecognition.current===watcher)stopWatcher();};
  // Recognition is scoped to this mode; callbacks use the current render.
  // eslint-disable-next-line react-hooks/exhaustive-deps
- },[standby,welcoming,wakeCycle,immersive,speaking,interruptEnabled,confirmation,language,micLog]);
+ },[standby,welcoming,wakeCycle,immersive,speaking,interruptEnabled,confirmation,busy,language,micLog]);
  useEffect(()=>{if(!error||busy||!awaiting)return;const timer=window.setTimeout(()=>{setAwaiting(false);closeVoice();},0);return()=>window.clearTimeout(timer);
  // eslint-disable-next-line react-hooks/exhaustive-deps
  },[error,busy,awaiting]);

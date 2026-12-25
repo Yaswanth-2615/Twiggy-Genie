@@ -1,5 +1,6 @@
 
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -103,7 +104,6 @@ def create_user(
 
 @router.post(
     "/auth/signup",
-    response_model=TokenResponse,
     status_code=201,
 )
 def signup(
@@ -124,7 +124,7 @@ def signup(
         request.model_dump()
     )
 
-    user = create_user(
+    create_user(
         db,
         request.name,
         request.email,
@@ -132,9 +132,7 @@ def signup(
         profile,
     )
 
-    return TokenResponse(
-        token=create_access_token(user.id)
-    )
+    return {"message": "Account created successfully. Please log in."}
 
 
 @router.post(
@@ -146,23 +144,31 @@ def login(
     db: Session = Depends(get_db),
 ):
     user = db.scalar(
-        select(User).where(
-            User.email == request.email.strip().lower()
-        )
+        select(User).where(User.email == request.email.strip().lower()).with_for_update()
     )
+    if user is None:
+        raise HTTPException(status_code=401, detail="Invalid email or password")
 
-    if user is None or not verify_password(
-        request.password,
-        user.password_hash,
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid email or password",
-        )
-
-    return TokenResponse(
-        token=create_access_token(user.id)
-    )
+    now = datetime.now(timezone.utc)
+    if user.locked_until and user.locked_until > now:
+        remaining = max(1, int((user.locked_until - now).total_seconds() + 0.999))
+        raise HTTPException(status_code=423, detail=f"Your account is blocked because you failed 3 login attempts. Try again after {((remaining + 59) // 60) // 60}h {((remaining + 59) // 60) % 60}m.")
+    if user.locked_until:
+        user.locked_until = None
+        user.failed_login_attempts = 0
+    if not verify_password(request.password, user.password_hash):
+        user.failed_login_attempts += 1
+        if user.failed_login_attempts >= 3:
+            user.locked_until = now + timedelta(hours=5)
+            db.commit()
+            raise HTTPException(status_code=423, detail="Your account is blocked. You failed 3 login attempts. Please log in after 5 hours.")
+        remaining = 3 - user.failed_login_attempts
+        db.commit()
+        raise HTTPException(status_code=401, detail=f"Invalid email or password. {remaining} attempt(s) remaining.")
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    db.commit()
+    return TokenResponse(token=create_access_token(user.id))
 
 
 @router.get(

@@ -12,6 +12,7 @@ from backend.app.models import (
     Profile,
     Restaurant,
     Dish,
+    Order, OrderItem,
 )
 
 from backend.app.routers.auth import get_current_user
@@ -315,3 +316,40 @@ def get_restaurant_menu(
         "total_dishes": len(compatible_menu_items),
         "menu": compatible_menu_items,
     }
+
+
+def recommendation_family(name: str) -> str:
+    normalized = re.sub(r"[^a-z0-9 ]", " ", name.casefold())
+    for family in ("biryani", "dosa", "fried rice", "noodles", "paratha", "thali", "roll"):
+        if family in normalized:
+            return family
+    return " ".join(re.sub(r"\b(?:special|classic|regular|large|small|signature|premium|[0-9]+)\b", "", normalized).split())
+
+
+@router.get("/recommendations/after-order/{order_id}")
+def after_order_recommendations(
+    order_id: str,
+    authenticated_user: User = Depends(get_current_user),
+    database_session: Session = Depends(get_db),
+):
+    order = database_session.get(Order, order_id)
+    if order is None or order.user_id != authenticated_user.id:
+        raise HTTPException(status_code=404, detail="Order not found")
+    profile = database_session.get(Profile, authenticated_user.id)
+    if profile is None:
+        raise HTTPException(status_code=404, detail="User profile not found")
+    items = database_session.scalars(select(OrderItem).where(OrderItem.order_id == order.id)).all()
+    excluded = {recommendation_family(item.dish_name) for item in items}
+    excluded_ids = {item.dish_id for item in items}
+    rows = database_session.execute(select(Dish, Restaurant).join(Restaurant, Dish.restaurant_id == Restaurant.id).where(Restaurant.city == profile.city, Restaurant.is_open.is_(True), Dish.price <= profile.budget).order_by(Dish.rating.desc(), Dish.id)).all()
+    restaurants = []
+    seen = set(excluded)
+    for dish, restaurant in rows:
+        family = recommendation_family(dish.name)
+        if dish.id in excluded_ids or family in seen or not restaurant_serves_profile(restaurant, profile) or not is_dish_compatible_with_profile(dish, profile):
+            continue
+        seen.add(family)
+        restaurants.append({"name": restaurant.name, "is_open": True, "matching_dishes": [build_dish_response(dish, restaurant, profile)]})
+        if len(restaurants) >= 8:
+            break
+    return {"restaurants": restaurants}
